@@ -1,17 +1,20 @@
-using System.Collections.Concurrent;
+using System;
+using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
 using EFT.Animations;
 using HarmonyLib;
+using SPTushonka.Reflection.Patching;
+using UnityEngine;
 
 namespace NoAimSwing;
 
-[BepInPlugin("ciallo.noaimswing", "No Aim Swing", "1.3.0")]
+[BepInPlugin("ciallo.noaimswing", "No Aim OverSwing", "1.4.0")]
 public sealed class Plugin : BasePlugin
 {
-    public static ConfigEntry<float> AimSwayValue;
-    public static ConfigEntry<float> BreathSwayMultiplier;
+    internal static ConfigEntry<float> AimSwayValue;
+    internal static ConfigEntry<float> BreathSwayMultiplier;
 
     public override void Load()
     {
@@ -28,73 +31,147 @@ public sealed class Plugin : BasePlugin
             "Holding Breath Sway Multiplier",
             0.2f,
             new ConfigDescription(
-                "Multiplier for crosshair sway while holding breath",
+                "Multiplier for sway and hand tremor while holding breath",
                 new AcceptableValueRange<float>(0f, 1f)));
 
-        new Harmony("ciallo.noaimswing").PatchAll(typeof(Plugin).Assembly);
+        new IsAimingPatch().Enable();
+        new BreathEffectorProcessPatch().Enable();
+        new BreathProcessorPatch().Enable();
     }
 }
 
-[HarmonyPatch(typeof(ProceduralWeaponAnimation), "set_IsAiming")]
-internal static class PatchIsAiming
+internal sealed class IsAimingPatch : ModulePatch
 {
+    protected override MethodBase GetTargetMethod()
+    {
+        return AccessTools.DeclaredMethod(
+                   typeof(ProceduralWeaponAnimation),
+                   "set_IsAiming",
+                   new[] { typeof(bool) })
+               ?? throw new MissingMethodException(
+                   typeof(ProceduralWeaponAnimation).FullName,
+                   "set_IsAiming(Boolean)");
+    }
+
+    [PatchPostfix]
     private static void Postfix(ProceduralWeaponAnimation __instance, bool value)
     {
-        if (!value || __instance.AimSwayStrength <= 0f)
-        {
+        if (!value)
             return;
-        }
+
+        if (__instance._aimSwayStrength <= 0f)
+            return;
 
         var swayBlender = __instance._aimSwayBlender;
-        if (swayBlender != null)
-        {
-            swayBlender.Value = Plugin.AimSwayValue.Value;
-        }
+        if (swayBlender == null)
+            return;
+
+        swayBlender.Value = Plugin.AimSwayValue.Value;
     }
 }
 
-[HarmonyPatch(typeof(BreathEffector), nameof(BreathEffector.Process))]
-internal static class PatchBreathSway
+internal sealed class BreathEffectorProcessPatch : ModulePatch
 {
-    private static void Prefix(BreathEffector __instance)
+    private struct ProcessState
+    {
+        public BreathEffector PreviousEffector;
+        public Spring HandsSpring;
+        public Vector3 OriginalForceAccumulator;
+        public float PreviousMultiplier;
+        public float Multiplier;
+        public bool IsHoldingBreath;
+    }
+
+    [ThreadStatic]
+    private static BreathEffector _activeEffector;
+
+    [ThreadStatic]
+    private static float _activeMultiplier;
+
+    protected override MethodBase GetTargetMethod()
+    {
+        return AccessTools.DeclaredMethod(
+                   typeof(BreathEffector),
+                   nameof(BreathEffector.Process),
+                   new[] { typeof(float) })
+               ?? throw new MissingMethodException(
+                   typeof(BreathEffector).FullName,
+                   "Process(Single)");
+    }
+
+    [PatchPrefix]
+    private static void Prefix(BreathEffector __instance, out ProcessState __state)
     {
         var physical = __instance.Physical;
-        bool isHoldingBreath = physical != null && physical.HoldingBreath;
-        BreathSwayTracker.Update(__instance.XRandom, isHoldingBreath);
-        BreathSwayTracker.Update(__instance.YRandom, isHoldingBreath);
-    }
-}
-
-[HarmonyPatch(typeof(CW2.Animations.SmoothRandom), nameof(CW2.Animations.SmoothRandom.GetValue))]
-internal static class PatchBreathSwayOutput
-{
-    private static void Postfix(CW2.Animations.SmoothRandom __instance, ref float __result)
-    {
-        if (BreathSwayTracker.IsHoldingBreath(__instance))
+        var spring = __instance._handsRotationSpring;
+        var isHoldingBreath = physical != null && physical.HoldingBreath;
+        __state = new ProcessState
         {
-            __result *= Plugin.BreathSwayMultiplier.Value;
-        }
+            PreviousEffector = _activeEffector,
+            HandsSpring = isHoldingBreath ? spring : null,
+            OriginalForceAccumulator = isHoldingBreath && spring != null
+                ? spring.ForceAccumulator
+                : default,
+            PreviousMultiplier = _activeMultiplier,
+            Multiplier = isHoldingBreath ? Plugin.BreathSwayMultiplier.Value : 1f,
+            IsHoldingBreath = isHoldingBreath
+        };
+        _activeEffector = isHoldingBreath ? __instance : null;
+        _activeMultiplier = __state.Multiplier;
     }
-}
 
-internal static class BreathSwayTracker
-{
-    private static readonly ConcurrentDictionary<IntPtr, bool> HoldingBreathSway = new();
-
-    internal static void Update(CW2.Animations.SmoothRandom sway, bool isHoldingBreath)
+    [PatchFinalizer]
+    private static Exception Finalizer(
+        BreathEffector __instance,
+        ProcessState __state,
+        Exception __exception)
     {
-        if (sway != null)
+        if (__state.IsHoldingBreath)
         {
-            HoldingBreathSway[sway.Pointer] = isHoldingBreath;
+            var spring = __state.HandsSpring;
+            if (spring != null)
+            {
+                var original = __state.OriginalForceAccumulator;
+                var current = spring.ForceAccumulator;
+                var multiplier = __state.Multiplier;
+                spring.ForceAccumulator = new Vector3
+                {
+                    x = original.x + (current.x - original.x) * multiplier,
+                    y = original.y + (current.y - original.y) * multiplier,
+                    z = original.z + (current.z - original.z) * multiplier
+                };
+            }
+
+            __instance._breathIntensity *= __state.Multiplier;
+            __instance._shakeIntensity *= __state.Multiplier;
         }
+
+        _activeEffector = __state.PreviousEffector;
+        _activeMultiplier = __state.PreviousMultiplier;
+        return __exception;
     }
 
-    internal static bool IsHoldingBreath(CW2.Animations.SmoothRandom sway)
-    {
-        return sway != null &&
-               HoldingBreathSway.TryGetValue(sway.Pointer, out bool isHoldingBreath) &&
-               isHoldingBreath;
-    }
+    internal static bool IsProcessingCurrent => _activeEffector != null;
+    internal static float ActiveMultiplier => _activeMultiplier;
 }
 
+internal sealed class BreathProcessorPatch : ModulePatch
+{
+    protected override MethodBase GetTargetMethod()
+    {
+        return AccessTools.DeclaredMethod(
+                   typeof(AnimValProcessor),
+                   nameof(AnimValProcessor.ProcessRaw),
+                   new[] { typeof(float), typeof(float) })
+               ?? throw new MissingMethodException(
+                   typeof(AnimValProcessor).FullName,
+                   "ProcessRaw(Single, Single)");
+    }
 
+    [PatchPrefix]
+    private static void Prefix(ref float intensity)
+    {
+        if (BreathEffectorProcessPatch.IsProcessingCurrent)
+            intensity *= BreathEffectorProcessPatch.ActiveMultiplier;
+    }
+}

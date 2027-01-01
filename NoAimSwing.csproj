@@ -2,27 +2,35 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <AssemblyName>NoAimSwing</AssemblyName>
     <RootNamespace>NoAimSwing</RootNamespace>
-    <Version>2.0.0</Version>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
-    <FileVersion>2.0.0.0</FileVersion>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Version>1.4.0</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <SPTPath Condition="'$(SPTPath)' == '' and '$(SPT_PATH)' != ''">$(SPT_PATH)</SPTPath>
     <SPTPath Condition="'$(SPTPath)' == ''">D:\EFT5</SPTPath>
+    <SPTPath Condition="'$(SPTPath)' != ''">$(SPTPath.TrimEnd('\'))</SPTPath>
     <SPTBepInExPath>$(SPTPath)\BepInEx</SPTBepInExPath>
   </PropertyGroup>
+
+  <Target Name="ValidateSPTPath" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(SPTBepInExPath)\interop\Assembly-CSharp.dll')" Text="No BepInEx\interop\Assembly-CSharp.dll under '$(SPTPath)'." />
+  </Target>
 
   <ItemGroup>
     <Reference Include="$(SPTBepInExPath)\core\BepInEx.Core.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\core\BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(SPTBepInExPath)\core\BepInEx.Unity.Common.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\core\Il2CppInterop.Runtime.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\core\Il2CppInterop.Common.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\core\0Harmony.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\core\SemanticVersioning.dll" Private="false" />
+    <Reference Include="$(SPTBepInExPath)\plugins\sptushonka\SPTushonka.Reflection.dll" Private="false" />
     <Reference Include="$(SPTBepInExPath)\interop\*.dll" Private="false" />
   </ItemGroup>
 </Project>
