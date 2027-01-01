@@ -1,100 +1,100 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Reflection;
-using System.Reflection.Emit;
+using System.Collections.Concurrent;
 using BepInEx;
 using BepInEx.Configuration;
-using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
 using EFT.Animations;
 using HarmonyLib;
 
-namespace NoAimSwing
+namespace NoAimSwing;
+
+[BepInPlugin("ciallo.noaimswing", "No Aim Swing", "1.3.0")]
+public sealed class Plugin : BasePlugin
 {
-    [BepInPlugin("ciallo.noaimswing", "No Aim OverSwing", "1.2.0")]
-    public class Plugin : BaseUnityPlugin
+    public static ConfigEntry<float> AimSwayValue;
+    public static ConfigEntry<float> BreathSwayMultiplier;
+
+    public override void Load()
     {
-        public static ConfigEntry<float> AimSwayValue;
-        public static ConfigEntry<float> BreathSwayMultiplier;
-        public static ManualLogSource Log;
+        AimSwayValue = Config.Bind(
+            "General",
+            "Aim Overswing Strength",
+            0.1f,
+            new ConfigDescription(
+                "Set the percentage of start-aiming overswing, when weapon has high weight and low ergo",
+                new AcceptableValueRange<float>(0f, 1f)));
 
-        public static float ScaleBreathSway(float intensity)
-        {
-            return intensity * BreathSwayMultiplier.Value;
-        }
+        BreathSwayMultiplier = Config.Bind(
+            "General",
+            "Holding Breath Sway Multiplier",
+            0.2f,
+            new ConfigDescription(
+                "Multiplier for crosshair sway while holding breath",
+                new AcceptableValueRange<float>(0f, 1f)));
 
-        private void Awake()
-        {
-            Log = Logger;
-
-            AimSwayValue = Config.Bind(
-                "General",
-                "Aim Overswing Strength",
-                0.1f,
-                new ConfigDescription("Set the percentage of start-aiming overswing, when weapon has high weight and low ergo",
-                    new AcceptableValueRange<float>(0f, 1f))
-            );
-
-            BreathSwayMultiplier = Config.Bind(
-                "General",
-                "Holding Breath Sway Multiplier",
-                0.2f,
-                new ConfigDescription("Multiplier for crosshair sway while holding breath",
-                    new AcceptableValueRange<float>(0f, 1f))
-            );
-
-            Harmony harmony = new Harmony("ciallo.noaimswing");
-            harmony.PatchAll();
-        }
+        new Harmony("ciallo.noaimswing").PatchAll(typeof(Plugin).Assembly);
     }
+}
 
-    [HarmonyPatch(typeof(ProceduralWeaponAnimation), "set_IsAiming")]
-    public class Patch_IsAiming
+[HarmonyPatch(typeof(ProceduralWeaponAnimation), "set_IsAiming")]
+internal static class PatchIsAiming
+{
+    private static void Postfix(ProceduralWeaponAnimation __instance, bool value)
     {
-        static void Postfix(ProceduralWeaponAnimation __instance, bool value)
+        if (!value || __instance.AimSwayStrength <= 0f)
         {
-            if (!value)
-                return;
-
-            float overrideValue = Plugin.AimSwayValue.Value;
-
-            float swayStrength = Traverse.Create(__instance).Field("_aimSwayStrength").GetValue<float>();
-            if (swayStrength <= 0f)
-                return;
-
-            var swayBlender = Traverse.Create(__instance).Field("_aimSwayBlender").GetValue<object>();
-            if (swayBlender == null)
-                return;
-
-            Traverse.Create(swayBlender).Property("Value").SetValue(overrideValue);
+            return;
         }
-    }
 
-    [HarmonyPatch(typeof(BreathEffector), "Process")]
-    public static class Patch_BreathSway_Transpiler
-    {
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        var swayBlender = __instance._aimSwayBlender;
+        if (swayBlender != null)
         {
-            List<CodeInstruction> codes = new List<CodeInstruction>(instructions);
-            MethodInfo scaleMethod = AccessTools.Method(typeof(Plugin), nameof(Plugin.ScaleBreathSway));
-
-            for (int i = 0; i < codes.Count - 1; i++)
-            {
-                if (codes[i].opcode != OpCodes.Ldc_R4 || !(codes[i].operand is float intensity) ||
-                    Math.Abs(intensity - 0.15f) > 0.0001f ||
-                    codes[i + 1].opcode != OpCodes.Stfld ||
-                    !(codes[i + 1].operand is FieldInfo field) ||
-                    field.DeclaringType != typeof(BreathEffector) ||
-                    (field.Name != "_breathIntensity" && field.Name != "_shakeIntensity"))
-                {
-                    continue;
-                }
-
-                // 只缩放原始 Process 的屏息强度，保留完整的晃动处理流程。
-                codes.Insert(i + 1, new CodeInstruction(OpCodes.Call, scaleMethod));
-                i++;
-            }
-
-            return codes;
+            swayBlender.Value = Plugin.AimSwayValue.Value;
         }
     }
 }
+
+[HarmonyPatch(typeof(BreathEffector), nameof(BreathEffector.Process))]
+internal static class PatchBreathSway
+{
+    private static void Prefix(BreathEffector __instance)
+    {
+        var physical = __instance.Physical;
+        bool isHoldingBreath = physical != null && physical.HoldingBreath;
+        BreathSwayTracker.Update(__instance.XRandom, isHoldingBreath);
+        BreathSwayTracker.Update(__instance.YRandom, isHoldingBreath);
+    }
+}
+
+[HarmonyPatch(typeof(CW2.Animations.SmoothRandom), nameof(CW2.Animations.SmoothRandom.GetValue))]
+internal static class PatchBreathSwayOutput
+{
+    private static void Postfix(CW2.Animations.SmoothRandom __instance, ref float __result)
+    {
+        if (BreathSwayTracker.IsHoldingBreath(__instance))
+        {
+            __result *= Plugin.BreathSwayMultiplier.Value;
+        }
+    }
+}
+
+internal static class BreathSwayTracker
+{
+    private static readonly ConcurrentDictionary<IntPtr, bool> HoldingBreathSway = new();
+
+    internal static void Update(CW2.Animations.SmoothRandom sway, bool isHoldingBreath)
+    {
+        if (sway != null)
+        {
+            HoldingBreathSway[sway.Pointer] = isHoldingBreath;
+        }
+    }
+
+    internal static bool IsHoldingBreath(CW2.Animations.SmoothRandom sway)
+    {
+        return sway != null &&
+               HoldingBreathSway.TryGetValue(sway.Pointer, out bool isHoldingBreath) &&
+               isHoldingBreath;
+    }
+}
+
+
