@@ -1,2 +1,2 @@
-https://sp-mod.com/mod/2528/self-breath-volume
+https://sp-mod.com/mod/2719/no-aim-swing
 SPT-forge page
