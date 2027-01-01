@@ -5,7 +5,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>NoAimSwing</AssemblyName>
     <RootNamespace>NoAimSwing</RootNamespace>
-    <Version>1.4.0</Version>
+    <Version>1.3.1</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

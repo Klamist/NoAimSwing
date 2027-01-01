@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace NoAimSwing;
 
-[BepInPlugin("ciallo.noaimswing", "No Aim OverSwing", "1.4.0")]
+[BepInPlugin("ciallo.noaimswing", "No Aim OverSwing", "1.3.1")]
 public sealed class Plugin : BasePlugin
 {
     internal static ConfigEntry<float> AimSwayValue;
